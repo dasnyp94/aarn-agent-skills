@@ -1,0 +1,33 @@
+{
+  "id": "aarn-web",
+  "name": "AARN Web",
+  "description": "Five bounded public-web services; independent buyer approval required for payments.",
+  "version": "0.1.0",
+  "categories": [
+    "web"
+  ],
+  "activation": {
+    "onStartup": false
+  },
+  "contracts": {
+    "tools": [
+      "aarn_web_quote",
+      "aarn_web_request"
+    ],
+    "webSearchProviders": [
+      "aarn"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "brokerSocket": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "description": "Absolute path to buyer-operated Unix socket; not a wallet or secret."
+      }
+    }
+  }
+}

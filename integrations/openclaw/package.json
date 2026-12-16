@@ -1,0 +1,61 @@
+{
+  "name": "@dasnyp94/aarn-web",
+  "version": "0.1.0",
+  "description": "AARN public web x402 tools with separate buyer-controlled approval",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.16.0 <25 || >=26.1.0"
+  },
+  "files": [
+    "index.js",
+    "openclaw.plugin.json",
+    "core.mjs",
+    "broker-core.mjs",
+    "broker.mjs",
+    "preview.mjs",
+    "approved-payment.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./index.js"
+    ],
+    "install": {
+      "minHostVersion": ">=2026.12.13",
+      "clawhubSpec": "@dasnyp94/aarn-web"
+    },
+    "compat": {
+      "pluginApi": "2026.12.13"
+    },
+    "build": {
+      "openclawVersion": "2026.12.13",
+      "pluginSdkVersion": "2026.12.13"
+    }
+  },
+  "peerDependencies": {
+    "openclaw": "2026.12.13"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  },
+  "homepage": "https://aarn.space/get-started/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dasnyp94/aarn-agent-skills.git",
+    "directory": "integrations/openclaw"
+  },
+  "bugs": {
+    "url": "https://github.com/dasnyp94/aarn-agent-skills/issues"
+  },
+  "keywords": [
+    "aarn",
+    "openclaw",
+    "x402",
+    "web-search",
+    "web-extraction"
+  ]
+}
