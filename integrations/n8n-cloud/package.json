@@ -1,0 +1,56 @@
+{
+  "name": "n8n-nodes-aarn-discovery",
+  "version": "0.1.0",
+  "description": "Discover AARN web services and inspect unsigned x402 quotes",
+  "license": "MIT",
+  "author": {
+    "name": "AARN",
+    "email": "hello@aarn.space"
+  },
+  "homepage": "https://aarn.space/get-started/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dasnyp94/aarn-agent-skills.git",
+    "directory": "integrations/n8n-cloud"
+  },
+  "keywords": [
+    "n8n-community-node-package",
+    "aarn",
+    "x402",
+    "web-search"
+  ],
+  "scripts": {
+    "build": "n8n-node build",
+    "lint": "n8n-node lint"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "examples"
+  ],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "strict": true,
+    "credentials": [],
+    "nodes": [
+      "dist/nodes/AarnDiscovery/AarnDiscovery.node.js"
+    ]
+  },
+  "devDependencies": {
+    "@n8n/node-cli": "0.59.13",
+    "eslint": "9.32.0",
+    "prettier": "3.6.2",
+    "typescript": "5.9.3",
+    "@types/node": "24.10.0",
+    "n8n-workflow": "2.50.12"
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "provenance": true
+  }
+}

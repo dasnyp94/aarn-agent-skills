@@ -1,0 +1,185 @@
+name: D17-B n8n Cloud candidate qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "integrations/n8n-cloud/**"
+      - ".github/workflows/n8n-discovery-qualification.yml"
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.16.0"
+      - name: Prepare isolated candidate and pinned official node CLI
+        run: |
+          cp -a integrations/n8n-cloud "$RUNNER_TEMP/aarn-cloud"
+          cd "$RUNNER_TEMP/aarn-cloud"
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+          npm run build
+      - name: Strict official n8n lint (no config override)
+        run: |
+          cd "$RUNNER_TEMP/aarn-cloud"
+          npm run lint
+      - name: Offline contract and safety tests
+        run: |
+          cd "$RUNNER_TEMP/aarn-cloud"
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env PATH="$PATH" "$(command -v node)" --test qualification.test.cjs
+      - name: Inspect release package allowlist
+        run: |
+          cd "$RUNNER_TEMP/aarn-cloud"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          python3 -c 'import json,sys,tarfile; t=tarfile.open(sys.argv[1],"r:gz"); names={m.name for m in t.getmembers()}; assert all(m.isfile() for m in t.getmembers()); assert all(n in {"package/package.json","package/README.md","package/LICENSE","package/examples/catalog-and-quote.json"} or n.startswith("package/dist/nodes/AarnDiscovery/") for n in names); assert "package/dist/nodes/AarnDiscovery/AarnDiscovery.node.js" in names; p=json.load(t.extractfile("package/package.json")); assert not p.get("private", False) and p["n8n"]["strict"] is True and not p.get("dependencies"); print("Public package allowlist and no runtime external dependencies PASS")' "$RUNNER_TEMP/n8n-nodes-aarn-discovery-0.1.0.tgz"
+      - name: Fetch pinned n8n host
+        run: docker pull docker.n8n.io/n8nio/n8n:2.50.14
+      - name: Real isolated host imports and fails closed without network
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/aarn-cloud-host"
+          mkdir -p "$root/custom" "$root/home" "$root/fixtures"
+          tar -xzf "$RUNNER_TEMP/n8n-nodes-aarn-discovery-0.1.0.tgz" --strip-components=1 -C "$root/custom"
+          cp integrations/n8n-cloud/host-workflow.json "$root/fixtures/"
+          sudo chown -R 1000:1000 "$root/home"
+          host() {
+            docker run --rm --network none --user 1000:1000 --entrypoint n8n \
+              -e N8N_USER_FOLDER=/data -e N8N_CUSTOM_EXTENSIONS=/custom \
+              -e N8N_DIAGNOSTICS_ENABLED=false -e N8N_VERSION_NOTIFICATIONS_ENABLED=false -e N8N_TEMPLATES_ENABLED=false \
+              -e N8N_COMMUNITY_PACKAGES_ENABLED=false -e N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true \
+              -v "$root/home:/data" -v "$root/custom:/custom:ro" -v "$root/fixtures:/fixtures:ro" \
+              docker.n8n.io/n8nio/n8n:2.50.14 "$@"
+          }
+          host --version
+          host import:workflow --input=/fixtures/host-workflow.json
+          host execute --id=AarnCloudFixture01 --rawOutput > "$root/result.json"
+          python3 -c 'import pathlib,sys; s=pathlib.Path(sys.argv[1]).read_text(); assert "HOLD_UNPAID" in s and "payment_authorized" in s,s; print("Actual host import, load and fail-closed network denial PASS")' "$root/result.json"
+      - name: Official scanner on release candidate (local mode)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/aarn-cloud"
+          npx --yes @n8n/scan-community-package@0.44.0 .
+      - name: Real n8n HTTPS exchange for catalog and all five unsigned quotes
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/aarn-cloud-positive"
+          mkdir -p "$root/custom" "$root/home" "$root/fixtures"
+          tar -xzf "$RUNNER_TEMP/n8n-nodes-aarn-discovery-0.1.0.tgz" --strip-components=1 -C "$root/custom"
+          sudo chown -R 1000:1000 "$root/home"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=AARN isolated test CA' -keyout "$root/ca.key" -out "$root/fixtures/ca.pem" >/dev/null 2>&1
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=api.aarn.space' -keyout "$root/fixtures/server.key" -out "$root/server.csr" >/dev/null 2>&1
+          printf 'subjectAltName=DNS:api.aarn.space\nextendedKeyUsage=serverAuth\n' > "$root/ext"
+          openssl x509 -req -in "$root/server.csr" -CA "$root/fixtures/ca.pem" -CAkey "$root/ca.key" -CAcreateserial -days 1 -extfile "$root/ext" -out "$root/fixtures/server.pem" >/dev/null 2>&1
+          chmod 644 "$root/fixtures/server.key"
+          python3 - "$root/fixtures" <<'PY'
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          base=json.loads(pathlib.Path("integrations/n8n-cloud/host-workflow.json").read_text())
+          inputs={
+            "web_read_v1":("/v1/web/read",{"url":"https://example.com"}),
+            "web_content_extraction_v1":("/v1/web-content/extract",{"urls":["https://example.com"]}),
+            "web_search_v1":("/v1/web/search",{"query":"fixture query","max_results":2}),
+            "web_extract_json_v1":("/v1/web/extract-json",{"url":"https://example.com","schema":{"type":"object","additionalProperties":False,"properties":{"title":{"type":["string","null"]}},"required":["title"]}}),
+            "web_research_v1":("/v1/web/research",{"query":"fixture query","instructions":"Summarize evidence","max_sources":2}),
+          }
+          (root/"inputs.json").write_text(json.dumps(inputs))
+          import copy
+          for i, key in enumerate(["catalog",*inputs,"bad_price","redirect"]):
+            w=copy.deepcopy(base)
+            w["id"]=f"AarnPositive{i:04d}"
+            w["name"]=w["id"]
+            if key!="catalog":
+              id=key if key in inputs else "web_search_v1"
+              body=copy.deepcopy(inputs[id][1])
+              if key in ("bad_price","redirect"): body["query"]=key
+              w["nodes"][1]["parameters"]={"operation":"quote","offeringId":id,"requestJson":json.dumps(body)}
+            (root/f"{key}.json").write_text(json.dumps(w))
+          PY
+          cat > "$root/fixtures/server.cjs" <<'JS'
+          const https=require('node:https'),fs=require('node:fs');
+          const inputs=JSON.parse(fs.readFileSync('/fixtures/inputs.json'));
+          const origin='https://api.aarn.space', asset='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+          const rows=Object.entries(inputs).map(([id,[path]])=>({offering_id:id.replace(/_v1$/,':v1'),url:origin+path,method:'POST',availability:'LIVE',indicative_price_usdc:'0.005'}));
+          const send=(res,status,body,headers={})=>{res.writeHead(status,{'content-type':'application/json',...headers});res.end(JSON.stringify(body));};
+          https.createServer({key:fs.readFileSync('/fixtures/server.key'),cert:fs.readFileSync('/fixtures/server.pem')},(req,res)=>{
+            let raw='';req.on('data',x=>raw+=x);req.on('end',()=>{
+              if(Object.keys(req.headers).some(k=>/payment|authorization|cookie/.test(k))){console.log('FORBIDDEN_HEADER');return send(res,400,{});}
+              if(req.method==='GET'&&req.url==='/.well-known/aarn-buyer.json'){console.log('CATALOG');return send(res,200,{schema:'aarn-buyer-integration/v1',protocol:{version:2,network:'eip155:8453'},buyer_funded_only:true,offerings:rows});}
+              const entry=Object.entries(inputs).find(([,v])=>v[0]===req.url);
+              if(req.method!=='POST'||!entry){console.log('UNEXPECTED_ROUTE');return send(res,404,{});}
+              let body;try{body=JSON.parse(raw);}catch{return send(res,400,{});}
+              const [id,[path,expected]]=entry;
+              if(id==='web_search_v1'&&body.query==='redirect'){console.log('REDIRECT');return send(res,302,{}, {location:origin+'/forbidden-redirect'});}
+              const bad=id==='web_search_v1'&&body.query==='bad_price';
+              const normalized=bad?{...body,query:expected.query}:body;
+              try{require('node:assert/strict').deepEqual(normalized,expected);}catch{console.log('BAD_BODY');return send(res,400,{});}
+              console.log(bad?'BAD_PRICE':'QUOTE '+id);
+              const challenge={x402Version:2,resource:{url:origin+path},accepts:[{scheme:'exact',network:'eip155:8453',asset,amount:bad?'5001':'5000',payTo:'0x'+'1'.repeat(40)}]};
+              return send(res,402,{}, {'payment-required':Buffer.from(JSON.stringify(challenge)).toString('base64')});
+            });
+          }).listen(443,'0.0.0.0',()=>console.log('READY'));
+          JS
+          image=docker.n8n.io/n8nio/n8n:2.50.14
+          net=aarn-cloud-fixture
+          server=aarn-cloud-https-fixture
+          trap 'docker rm -f "$server" >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true' EXIT
+          docker network create --internal "$net"
+          docker run -d --name "$server" --network "$net" --network-alias api.aarn.space --user 0:0 --entrypoint node -v "$root/fixtures:/fixtures:ro" "$image" /fixtures/server.cjs
+          for i in $(seq 1 30); do if docker logs "$server" 2>&1 | grep -q '^READY$'; then break; fi; sleep 1; done
+          docker logs "$server" 2>&1 | grep -q '^READY$'
+          host() {
+            docker run --rm --network "$net" --user 1000:1000 --entrypoint n8n \
+              -e NODE_EXTRA_CA_CERTS=/fixtures/ca.pem -e N8N_USER_FOLDER=/data -e N8N_CUSTOM_EXTENSIONS=/custom \
+              -e N8N_DIAGNOSTICS_ENABLED=false -e N8N_VERSION_NOTIFICATIONS_ENABLED=false -e N8N_TEMPLATES_ENABLED=false \
+              -e N8N_COMMUNITY_PACKAGES_ENABLED=false -e N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true \
+              -v "$root/home:/data" -v "$root/custom:/custom:ro" -v "$root/fixtures:/fixtures:ro" "$image" "$@"
+          }
+          i=0
+          for key in catalog web_read_v1 web_content_extraction_v1 web_search_v1 web_extract_json_v1 web_research_v1 bad_price redirect; do
+            id=$(printf 'AarnPositive%04d' "$i")
+            host import:workflow --input="/fixtures/$key.json"
+            host execute --id="$id" --rawOutput > "$root/$key.out"
+            python3 - "$root/$key.out" "$key" <<'PY'
+          import json,pathlib,sys
+          s=pathlib.Path(sys.argv[1]).read_text()
+          key=sys.argv[2]
+          expected="CATALOG_UNPAID" if key=="catalog" else "HOLD_UNPAID" if key in ("bad_price","redirect") else "PREVIEW_UNPAID"
+          def walk(x):
+            if isinstance(x,dict):
+              if x.get("mode") in ("CATALOG_UNPAID","PREVIEW_UNPAID","HOLD_UNPAID"): yield x
+              for v in x.values(): yield from walk(v)
+            elif isinstance(x,list):
+              for v in x: yield from walk(v)
+          records=[]
+          for line in s.splitlines():
+            try: records.extend(walk(json.loads(line)))
+            except ValueError: pass
+          if not records:
+            decoder=json.JSONDecoder()
+            for index,c in enumerate(s):
+              if c!="{": continue
+              try: records.extend(walk(decoder.raw_decode(s[index:])[0]))
+              except ValueError: pass
+              if records: break
+          assert records and all(r["mode"]==expected and all(r.get(k) is False for k in ("payment_authorized","delivery","settlement")) for r in records),s
+          for r in records:
+            if key=="catalog": assert len(r["offerings"])==5
+            elif expected=="PREVIEW_UNPAID": assert r["offering_id"]==key.replace("_v1",":v1") and r["amount_atomic"]=="5000" and r["network"]=="eip155:8453"
+          print(key,expected,"PASS")
+          PY
+            i=$((i+1))
+          done
+          docker logs "$server" > "$root/server.log" 2>&1
+          cat "$root/server.log"
+          test "$(grep -c '^CATALOG$' "$root/server.log")" = 8
+          test "$(grep -c '^QUOTE ' "$root/server.log")" = 5
+          test "$(grep -c '^BAD_PRICE$' "$root/server.log")" = 1
+          test "$(grep -c '^REDIRECT$' "$root/server.log")" = 1
+          ! grep -Eq 'FORBIDDEN_HEADER|UNEXPECTED_ROUTE|BAD_BODY' "$root/server.log"
+          echo "Native HTTPS catalog + 5 quotes + 2 rejection paths PASS; zero production traffic"

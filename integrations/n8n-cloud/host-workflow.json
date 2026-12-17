@@ -1,0 +1,47 @@
+{
+  "id": "AarnCloudFixture01",
+  "name": "D17-B isolated native fail-closed fixture",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1d472ddd-493f-4d2e-a011-0b851c1b09c1",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "catalog"
+      },
+      "id": "6fa384aa-e9cc-4261-bdbd-5637697ae31b",
+      "name": "AARN Discovery",
+      "type": "CUSTOM.aarnDiscovery",
+      "typeVersion": 1,
+      "position": [
+        260,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "AARN Discovery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
