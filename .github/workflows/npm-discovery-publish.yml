@@ -1,0 +1,91 @@
+name: Publish AARN Discovery to npm
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed main commit SHA
+        required: true
+        type: string
+      auth_mode:
+        description: First publication with a short-lived secret or an existing trusted publisher
+        required: true
+        type: choice
+        default: bootstrap
+        options:
+          - bootstrap
+          - oidc
+      confirmation:
+        description: Type PUBLISH-0.1.0 to authorize this release
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: aarn-discovery-npm-publish
+  cancel-in-progress: false
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require explicit reviewed main release
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+          test "$CONFIRMATION" = PUBLISH-0.1.0
+  qualify:
+    needs: gate
+    uses: ./.github/workflows/n8n-discovery-qualification.yml
+    permissions:
+      contents: read
+  publish:
+    needs: qualify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment: npm-discovery
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.16.0"
+          registry-url: "https://registry.npmjs.org"
+      - name: Prepare release with no npm token
+        working-directory: integrations/n8n-cloud
+        run: |
+          set -euo pipefail
+          npm --version
+          node -e 'const p=require("./package.json");if(p.name!=="n8n-nodes-aarn-discovery"||p.version!=="0.1.0"||p.private||p.dependencies||p.repository.url!=="https://github.com/dasnyp94/aarn-agent-skills.git"||!p.publishConfig.provenance)process.exit(1)'
+          npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+          npm run build
+          npm run lint
+          node --test qualification.test.cjs
+          npx --yes @n8n/scan-community-package@0.44.0 .
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          python3 -c 'import json,sys,tarfile; t=tarfile.open(sys.argv[1],"r:gz"); names={m.name for m in t.getmembers()}; assert all(m.isfile() for m in t.getmembers()); assert all(n in {"package/package.json","package/README.md","package/LICENSE","package/examples/catalog-and-quote.json"} or n.startswith("package/dist/nodes/AarnDiscovery/") for n in names); assert {"package/LICENSE","package/dist/nodes/AarnDiscovery/AarnDiscovery.node.js","package/examples/catalog-and-quote.json"}<=names' "$RUNNER_TEMP/n8n-nodes-aarn-discovery-0.1.0.tgz"
+      - name: Registry identity preflight (no credentials)
+        env:
+          AUTH_MODE: ${{ inputs.auth_mode }}
+        run: |
+          set -euo pipefail
+          node -e 'async function main(){const r=await fetch("https://registry.npmjs.org/n8n-nodes-aarn-discovery",{redirect:"error",signal:AbortSignal.timeout(20000),headers:{"cache-control":"no-cache"}});if(process.env.AUTH_MODE==="bootstrap"){if(r.status!==404)throw Error("Bootstrap requires an unclaimed package name (HTTP 404)");return;}if(r.status!==200)throw Error("Existing package required for OIDC");const p=await r.json();if(p.name!=="n8n-nodes-aarn-discovery"||p.versions?.["0.1.0"]||!p.maintainers?.some(x=>x.name==="aarn"))throw Error("Package ownership or version mismatch");}main().catch(e=>{console.error(e.message);process.exit(1)})'
+      - name: First publish with short-lived environment secret and provenance
+        if: inputs.auth_mode == 'bootstrap'
+        working-directory: integrations/n8n-cloud
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$NODE_AUTH_TOKEN" || { echo "HOLD: configure short-lived NPM_BOOTSTRAP_TOKEN in npm-discovery environment"; exit 1; }
+          test "$(npm whoami --registry https://registry.npmjs.org/)" = aarn
+          npm publish "$RUNNER_TEMP/n8n-nodes-aarn-discovery-0.1.0.tgz" --access public --provenance --ignore-scripts --registry https://registry.npmjs.org/
+      - name: Publish reviewed archive with npm OIDC provenance
+        if: inputs.auth_mode == 'oidc'
+        working-directory: integrations/n8n-cloud
+        run: npm publish "$RUNNER_TEMP/n8n-nodes-aarn-discovery-0.1.0.tgz" --access public --provenance --ignore-scripts --registry https://registry.npmjs.org/
